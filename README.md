@@ -107,9 +107,16 @@ Pastikan telah menginstal [VS Code](https://code.visualstudio.com/) bersama ekst
 
 ### 2. Menjalankan Aplikasi GUI
 
+#### Opsi A: Aplikasi Standalone (`.exe` — Tanpa Instalasi Python)
+
+1. Unduh file `MotorControlStudio.exe` dari halaman [GitHub Releases](https://github.com/Nurwacana/Trainer_control_system_motor/releases/latest).
+2. Jalankan langsung `MotorControlStudio.exe` (tidak memerlukan instalasi Python maupun pustaka tambahan).
+
+#### Opsi B: Menjalankan dari Source Code (Python)
+
 Pastikan lingkungan Python (versi 3.8+) telah terinstal di komputer.
 
-1. Masuk ke direktori GUI dan instal dependensi pustaka:
+1. Instal dependensi pustaka:
    ```bash
    pip install PyQt5 pyqtgraph pyserial numpy
    ```
@@ -119,11 +126,17 @@ Pastikan lingkungan Python (versi 3.8+) telah terinstal di komputer.
    python GUI/GUI_new.py
    ```
 
-3. Pada jendela antarmuka:
-   - Pilih Port COM yang terhubung ke Arduino.
-   - Klik tombol **Hubungkan** / **Connect**.
-   - Atur setpoint RPM dan parameter PID/Feedforward pada panel kendali.
-   - Respon motor dan grafik telemetri akan langsung terbarui secara *real-time*.
+3. *(Opsional)* Untuk mem-build ulang single-file `.exe` ke folder `exe/`:
+   ```bash
+   pyinstaller --clean --noconfirm --distpath exe MotorControlStudio.spec
+   ```
+
+#### Langkah Penggunaan GUI
+
+1. Pilih Port COM yang terhubung ke Arduino.
+2. Klik tombol **Hubungkan** / **Connect**.
+3. Atur setpoint RPM dan parameter PID/Feedforward pada panel kendali.
+4. Respon motor dan grafik telemetri akan langsung terbarui secara *real-time*.
 
 ---
 
