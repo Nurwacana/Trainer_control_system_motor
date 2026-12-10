@@ -13,15 +13,13 @@ typedef struct {
 } __attribute__((packed)) SerialPacketToSend;
 
 typedef struct {
-    uint32_t tick;
     uint8_t mode;
-    float target_rpm_pwm;
-    float feedforward_m;
-    float feedforward_c;
+    float pwm;
+    float target_rpm;
     float kp;
     float ki;
     float kd;
-    float controll_period_ms;
+    float sample_time;
 } __attribute__((packed)) SerialPacketToReceive;
 
 // --- Frame Container ---

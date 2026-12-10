@@ -10,7 +10,7 @@ import numpy as np
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QGridLayout, QGroupBox, QLabel, QPushButton, QComboBox,
-    QDoubleSpinBox, QFrame, QCheckBox
+    QDoubleSpinBox, QFrame, QCheckBox, QTabWidget
 )
 from PyQt5.QtCore import QThread, pyqtSignal, QTimer, Qt
 import pyqtgraph as pg
@@ -23,12 +23,22 @@ MARKER_EOF = bytes([0xCC, 0xBB, 0xAA])
 TX_PACKET_FORMAT = "<3sffffI3s"
 TX_PACKET_SIZE = struct.calcsize(TX_PACKET_FORMAT)
 
-# Format Payload Rx Arduino: uint8_t sof[3], 7x float[cite: 10]
-RX_PAYLOAD_FORMAT = "<3sfffffff"
+# Format Payload Rx Arduino: uint8_t sof[3], uint8_t mode, 6x float (pwm, target_rpm, kp, ki, kd, sample_time)
+RX_PAYLOAD_FORMAT = "<3sBffffff"
 
 
 def calculate_crc32(payload: bytes) -> int:
     return zlib.crc32(payload) & 0xFFFFFFFF
+
+
+def smooth_signal(arr: np.ndarray, window: int = 5) -> np.ndarray:
+    """Filter moving-average dengan padding tepi untuk visualisasi kurva halus tanpa jeda/artefak."""
+    if len(arr) < window:
+        return arr
+    pad_width = window // 2
+    padded = np.pad(arr, pad_width, mode='edge')
+    kernel = np.ones(window, dtype=np.float32) / window
+    return np.convolve(padded, kernel, mode='valid')
 
 
 class SerialWorker(QThread):
@@ -41,11 +51,11 @@ class SerialWorker(QThread):
         self.is_running = False
         self.buffer = bytearray()
 
-        # Parameter aktif yang dikirim terus-menerus (streaming)[cite: 10]
+        # Parameter aktif yang dikirim terus-menerus (streaming)
         self.active_params = {
-            "target_rpm": 100.0,
-            "ff_m": 1.0,
-            "ff_c": 0.0,
+            "mode": 0,           # 0: Open Loop, 1: Closed Loop
+            "pwm": 0.0,          # -100.0 s.d 100.0 %
+            "target_rpm": 0.0,
             "kp": 3.0,
             "ki": 0.1,
             "kd": 0.0,
@@ -68,10 +78,10 @@ class SerialWorker(QThread):
         self.wait()
         self.connection_status.emit(False, "Terputus")
 
-    def update_active_parameters(self, target_rpm, ff_m, ff_c, kp, ki, kd, sample_time):
+    def update_active_parameters(self, mode, pwm, target_rpm, kp, ki, kd, sample_time):
+        self.active_params["mode"] = int(mode)
+        self.active_params["pwm"] = float(pwm)
         self.active_params["target_rpm"] = float(target_rpm)
-        self.active_params["ff_m"] = float(ff_m)
-        self.active_params["ff_c"] = float(ff_c)
         self.active_params["kp"] = float(kp)
         self.active_params["ki"] = float(ki)
         self.active_params["kd"] = float(kd)
@@ -84,9 +94,9 @@ class SerialWorker(QThread):
         payload = struct.pack(
             RX_PAYLOAD_FORMAT,
             MARKER_SOF,
+            self.active_params["mode"],
+            self.active_params["pwm"],
             self.active_params["target_rpm"],
-            self.active_params["ff_m"],
-            self.active_params["ff_c"],
             self.active_params["kp"],
             self.active_params["ki"],
             self.active_params["kd"],
@@ -236,6 +246,32 @@ class MainWindow(QMainWindow):
                 background-color: #00adb5;
                 border: 1px solid #00adb5;
             }
+            QTabWidget::pane {
+                border: 1px solid #2d303e;
+                border-radius: 8px;
+                padding: 10px;
+                background-color: #1c1d25;
+            }
+            QTabBar::tab {
+                background-color: #222430;
+                color: #a0a5b5;
+                padding: 8px 16px;
+                border: 1px solid #2d303e;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                font-weight: bold;
+                min-width: 90px;
+            }
+            QTabBar::tab:selected {
+                background-color: #1c1d25;
+                color: #00adb5;
+                border-color: #2d303e;
+                border-bottom: 2px solid #00adb5;
+            }
+            QTabBar::tab:hover:!selected {
+                background-color: #2b2e4a;
+                color: #ffffff;
+            }
         """)
 
     def init_ui(self):
@@ -262,39 +298,70 @@ class MainWindow(QMainWindow):
         conn_group.setLayout(conn_layout)
         left_panel.addWidget(conn_group)
 
-        # 2. Panel Parameter Kendali[cite: 10]
-        param_group = QGroupBox("Pengaturan Parameter (Tekan Enter/Kirim)")
-        param_layout = QGridLayout()
+        # 2. Panel Tab Kendali (Open Loop & Closed Loop)
+        self.control_tabs = QTabWidget()
+
+        # Tab 1: Open Loop
+        tab_open_loop = QWidget()
+        layout_open = QVBoxLayout(tab_open_loop)
+        grid_open = QGridLayout()
+
+        self.spin_pwm = self.create_spinbox(-100.0, 100.0, 0.0, 1)
+        self.spin_pwm.setSuffix(" %")
+
+        grid_open.addWidget(QLabel("PWM (-100 s.d 100%):"), 0, 0)
+        grid_open.addWidget(self.spin_pwm, 0, 1)
+
+        self.btn_apply_ol = QPushButton("Kirim PWM")
+        self.btn_apply_ol.setStyleSheet("background-color: #00adb5; color: #18191f;")
+        self.btn_apply_ol.clicked.connect(self.commit_parameters)
+        grid_open.addWidget(self.btn_apply_ol, 1, 0, 1, 2)
+
+        self.btn_stop_motor = QPushButton("Stop Motor (0%)")
+        self.btn_stop_motor.setStyleSheet("background-color: #ff5252; color: #ffffff; font-weight: bold;")
+        self.btn_stop_motor.clicked.connect(self.stop_motor_open_loop)
+        grid_open.addWidget(self.btn_stop_motor, 2, 0, 1, 2)
+
+        layout_open.addLayout(grid_open)
+        layout_open.addStretch()
+
+        # Tab 2: Closed Loop
+        tab_closed_loop = QWidget()
+        layout_closed = QVBoxLayout(tab_closed_loop)
+        grid_closed = QGridLayout()
 
         self.spin_target_rpm = self.create_spinbox(-600.0, 600.0, 0.0, 1)
-        self.spin_ff_m = self.create_spinbox(-100.0, 100.0, 0.0, 4)
-        self.spin_ff_c = self.create_spinbox(-255.0, 255.0, 0.0, 2)
-        self.spin_kp = self.create_spinbox(0.0, 100.0, 0.0, 3)
-        self.spin_ki = self.create_spinbox(0.0, 100.0, 0.0, 3)
+        self.spin_kp = self.create_spinbox(0.0, 100.0, 3.0, 3)
+        self.spin_ki = self.create_spinbox(0.0, 100.0, 0.1, 3)
         self.spin_kd = self.create_spinbox(0.0, 100.0, 0.0, 4)
         self.spin_ts = self.create_spinbox(0.001, 1.0, 0.01, 3)
+        self.spin_ts.setSuffix(" s")
 
-        fields = [
+        cl_fields = [
             ("Target RPM", self.spin_target_rpm),
-            ("Feedforward m (Slope)", self.spin_ff_m),
-            ("Feedforward c (Offset)", self.spin_ff_c),
             ("Kp", self.spin_kp),
             ("Ki", self.spin_ki),
             ("Kd", self.spin_kd),
-            ("Waktu Sampling (s)", self.spin_ts)
+            ("Sampling Time", self.spin_ts)
         ]
 
-        for i, (label, widget) in enumerate(fields):
-            param_layout.addWidget(QLabel(label), i, 0)
-            param_layout.addWidget(widget, i, 1)
+        for i, (label, widget) in enumerate(cl_fields):
+            grid_closed.addWidget(QLabel(label), i, 0)
+            grid_closed.addWidget(widget, i, 1)
 
-        self.btn_apply = QPushButton("Kirim Parameter")
-        self.btn_apply.setStyleSheet("background-color: #00adb5; color: #18191f;")
-        self.btn_apply.clicked.connect(self.commit_parameters)
-        param_layout.addWidget(self.btn_apply, len(fields), 0, 1, 2)
+        self.btn_apply_cl = QPushButton("Kirim Parameter PID")
+        self.btn_apply_cl.setStyleSheet("background-color: #00adb5; color: #18191f;")
+        self.btn_apply_cl.clicked.connect(self.commit_parameters)
+        grid_closed.addWidget(self.btn_apply_cl, len(cl_fields), 0, 1, 2)
 
-        param_group.setLayout(param_layout)
-        left_panel.addWidget(param_group)
+        layout_closed.addLayout(grid_closed)
+        layout_closed.addStretch()
+
+        self.control_tabs.addTab(tab_open_loop, "Open Loop")
+        self.control_tabs.addTab(tab_closed_loop, "Closed Loop")
+        self.control_tabs.currentChanged.connect(self.on_tab_changed)
+
+        left_panel.addWidget(self.control_tabs)
 
         # 3. Panel Numerik Besar[cite: 10]
         metric_group = QGroupBox("Pemantauan Daya & Status")
@@ -355,10 +422,15 @@ class MainWindow(QMainWindow):
         self.chk_pwm.setStyleSheet("color: #ff9900;")
         self.chk_pwm.stateChanged.connect(self.update_curve_visibility)
 
+        self.chk_smooth = QCheckBox("Smoothing Kurva")
+        self.chk_smooth.setChecked(True)
+        self.chk_smooth.setStyleSheet("color: #38bdf8;")
+
         view_ctrl_layout.addWidget(view_ctrl_label)
         view_ctrl_layout.addWidget(self.chk_rpm)
         view_ctrl_layout.addWidget(self.chk_target)
         view_ctrl_layout.addWidget(self.chk_pwm)
+        view_ctrl_layout.addWidget(self.chk_smooth)
         view_ctrl_layout.addStretch()
 
         pg.setConfigOptions(antialias=True)
@@ -414,15 +486,33 @@ class MainWindow(QMainWindow):
         sb.editingFinished.connect(self.commit_parameters)
         return sb
 
+    def on_tab_changed(self, index):
+        self.commit_parameters()
+
+    def stop_motor_open_loop(self):
+        if hasattr(self, 'spin_pwm'):
+            self.spin_pwm.setValue(0.0)
+        self.commit_parameters()
+
     def commit_parameters(self):
+        if not hasattr(self, 'control_tabs'):
+            return
+        mode = self.control_tabs.currentIndex()
+        pwm_val = self.spin_pwm.value() if hasattr(self, 'spin_pwm') else 0.0
+        target_val = self.spin_target_rpm.value() if hasattr(self, 'spin_target_rpm') else 0.0
+        kp_val = self.spin_kp.value() if hasattr(self, 'spin_kp') else 3.0
+        ki_val = self.spin_ki.value() if hasattr(self, 'spin_ki') else 0.1
+        kd_val = self.spin_kd.value() if hasattr(self, 'spin_kd') else 0.0
+        ts_val = self.spin_ts.value() if hasattr(self, 'spin_ts') else 0.01
+
         self.worker.update_active_parameters(
-            target_rpm=self.spin_target_rpm.value(),
-            ff_m=self.spin_ff_m.value(),
-            ff_c=self.spin_ff_c.value(),
-            kp=self.spin_kp.value(),
-            ki=self.spin_ki.value(),
-            kd=self.spin_kd.value(),
-            sample_time=self.spin_ts.value()
+            mode=mode,
+            pwm=pwm_val,
+            target_rpm=target_val,
+            kp=kp_val,
+            ki=ki_val,
+            kd=kd_val,
+            sample_time=ts_val
         )
 
     def refresh_ports(self):
@@ -448,6 +538,9 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText(f"Status: {message}")
             self.lbl_status.setStyleSheet("color: #00ff88; font-weight: bold;")
             self.start_time = time.time()
+            self.filtered_volt = None
+            self.filtered_curr = None
+            self.last_label_update_time = 0.0
             self.time_data.clear()
             self.rpm_data.clear()
             self.pwm_data.clear()
@@ -463,15 +556,31 @@ class MainWindow(QMainWindow):
     def update_telemetry(self, rpm, pwm, volt, curr):
         self.current_time = time.time() - self.start_time
 
+        # Filter tegangan & arus di GUI untuk kestabilan visual (respons lebih cepat)
+        if not hasattr(self, 'filtered_volt') or self.filtered_volt is None:
+            self.filtered_volt = volt
+            self.filtered_curr = curr
+        else:
+            self.filtered_volt = (0.25 * volt) + (0.75 * self.filtered_volt)
+            self.filtered_curr = (0.30 * curr) + (0.70 * self.filtered_curr)
+
+        # Nilai RPM dan PWM diperbarui secara REALTIME setiap paket telemetri datang (50 Hz / 20 ms)
         self.val_rpm.setText(f"{rpm:.2f} RPM")
         self.val_pwm.setText(f"{pwm:.2f}")
-        self.val_volt.setText(f"{volt:.2f} V")
-        self.val_curr.setText(f"{curr:.2f} mA")
+
+        # Refresh tampilan angka tegangan dan arus sedikit di-throttle (60 ms / ~16 Hz) agar cepat tapi tidak patah-patah
+        if not hasattr(self, 'last_label_update_time') or (self.current_time - self.last_label_update_time >= 0.06):
+            self.last_label_update_time = self.current_time
+            self.val_volt.setText(f"{self.filtered_volt:.2f} V")
+            self.val_curr.setText(f"{self.filtered_curr:.2f} mA")
 
         self.time_data.append(self.current_time)
         self.rpm_data.append(rpm)
         self.pwm_data.append(pwm)
-        self.target_data.append(self.worker.active_params["target_rpm"])
+        
+        # Jika mode Closed Loop (1), tampilkan target_rpm; jika Open Loop (0), tampilkan 0.0
+        active_target = self.worker.active_params["target_rpm"] if self.worker.active_params["mode"] == 1 else 0.0
+        self.target_data.append(active_target)
 
         # Buang data yang lebih tua dari 30 detik[cite: 10]
         cutoff = self.current_time - 30.0
@@ -489,7 +598,11 @@ class MainWindow(QMainWindow):
 
         if self.chk_rpm.isChecked():
             rpm_arr = np.fromiter(self.rpm_data, dtype=np.float32)
-            self.curve_rpm.setData(t_arr, rpm_arr)
+            if self.chk_smooth.isChecked():
+                rpm_plot = smooth_signal(rpm_arr, window=3)
+                self.curve_rpm.setData(t_arr, rpm_plot)
+            else:
+                self.curve_rpm.setData(t_arr, rpm_arr)
 
         if self.chk_target.isChecked():
             target_arr = np.fromiter(self.target_data, dtype=np.float32)

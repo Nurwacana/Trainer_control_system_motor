@@ -1,26 +1,25 @@
 # Trainer Control System Motor
 
-Sistem kontrol kecepatan motor DC loop tertutup (*closed-loop velocity control*) berbasis mikrokontroler Arduino Uno dan antarmuka pemantauan desktop berbasis Python (PyQt5 & PyQtGraph). Proyek ini dirancang untuk keperluan pengujian, penelitian, dan modul pembelajaran sistem kontrol PID serta feedforward secara *real-time*.
+Sistem kontrol motor DC dual-mode (*open-loop* dan *closed-loop velocity control*) berbasis mikrokontroler Arduino Uno dan antarmuka pemantauan desktop berbasis Python (PyQt5 & PyQtGraph). Proyek ini dirancang untuk keperluan pengujian, penelitian, dan modul pembelajaran sistem kontrol serta karakteristik motor DC secara *real-time*.
 
 ---
 
 ## Fitur Utama
 
-- **Kontrol PID & Feedforward Presisi**:
-  - Algoritma PID dengan pembatasan integral (*anti-windup*) dan *zero-crossing reset*.
-  - Kompensasi *feedforward linear* ($u_{ff} = m \cdot \text{target} + c$).
-  - Filter turunan (*derivative filtering* dengan parameter $\tau$).
-  - *Sample time* PID dinamis yang dapat disesuaikan langsung dari GUI secara *real-time*.
+- **Mode Kontrol Fleksibel (Dual-Mode)**:
+  - **Open Loop**: Pengendalian langsung output motor via persentase duty cycle PWM (-100% s.d. 100%).
+  - **Closed Loop**: Kontrol kecepatan putaran motor (RPM) presisi berbasis algoritma PID dengan pembatasan integral (*anti-windup*) dan *zero-crossing reset*.
+  - *Sample time* dinamis yang dapat disesuaikan langsung dari GUI pada tab Closed Loop secara *real-time*.
 - **Protokol Komunikasi Serial Handal**:
   - Protokol biner berkecepatan tinggi (115200 baud).
   - Frame dilengkapi *Start-of-Frame* (SOF), *End-of-Frame* (EOF), dan validasi integritas checksum **CRC32 (IEEE 802.3)**.
   - Mekanisme *fail-safe*: Motor otomatis berhenti jika komunikasi serial terputus melebihi batas waktu aman (*watchdog timeout*).
 - **Monitoring & Telemetri Real-Time**:
   - Pengukuran arus dan tegangan bus motor secara presisi via sensor **INA219** (I2C).
-  - Tampilan lokal status RPM, setpoint, dan konsumsi daya pada LCD karakter 16x2 (I2C).
+  - Tampilan lokal status RPM, mode operasi (OL/CL), dan konsumsi daya pada LCD karakter 16x2 (I2C).
 - **Antarmuka Desktop GUI Modern**:
+  - Antarmuka kontrol ber-tab: **Tab Open Loop** (PWM -100% s.d 100% & tombol stop darurat) dan **Tab Closed Loop** (Target RPM, Kp, Ki, Kd, Sampling Time).
   - Plotting grafik *real-time* respons RPM dan sinyal kendali PWM dengan latensi rendah menggunakan **PyQtGraph**.
-  - Panel tuning parameter langsung ($K_p$, $K_i$, $K_d$, $m$, $c$, *sample time*, target RPM).
   - Multi-threaded serial worker untuk memastikan GUI responsif tanpa jeda (*non-blocking*).
 
 ---
@@ -67,24 +66,25 @@ Komunikasi data antara Arduino dan PC menggunakan format *packed struct* biner:
 - **Checksum**: CRC32 dihitung terhadap seluruh byte payload sebelum field CRC.
 
 ### 1. Host ke Arduino (Command Frame)
-Mengirimkan setpoint, gain kendali, dan parameter waktu:
-- SOF (`3 byte`)
-- `target_rpm` (`float`, 4 byte)
-- `ff_m`, `ff_c` (`float`, 8 byte)
-- `kp`, `ki`, `kd` (`float`, 12 byte)
-- `sample_time` (`float`, 4 byte)
+Mengirimkan mode operasi, setpoint, gain kendali, dan parameter waktu:
+- SOF (`3 byte`): `0xAA, 0xBB, 0xCC`
+- `mode` (`uint8`, 1 byte): `0` = Open Loop, `1` = Closed Loop
+- `pwm` (`float`, 4 byte): Nilai PWM (-100.0 s.d. 100.0%)
+- `target_rpm` (`float`, 4 byte): Target kecepatan (RPM)
+- `kp`, `ki`, `kd` (`float`, 12 byte): Parameter gain PID
+- `sample_time` (`float`, 4 byte): Waktu sampling (detik)
 - CRC32 (`uint32`, 4 byte)
-- EOF (`3 byte`)
+- EOF (`3 byte`): `0xCC, 0xBB, 0xAA`
 
 ### 2. Arduino ke Host (Telemetry Frame)
 Mengirimkan status pembacaan sensor secara periodik:
-- SOF (`3 byte`)
+- SOF (`3 byte`): `0xAA, 0xBB, 0xCC`
 - `current_rpm` (`float`, 4 byte)
 - `current_pwm` (`float`, 4 byte)
 - `current_voltage` (`float`, 4 byte)
 - `current_current` (`float`, 4 byte)
 - CRC32 (`uint32`, 4 byte)
-- EOF (`3 byte`)
+- EOF (`3 byte`): `0xCC, 0xBB, 0xAA`
 
 ---
 

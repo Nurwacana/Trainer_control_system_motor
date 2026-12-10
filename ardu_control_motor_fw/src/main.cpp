@@ -248,8 +248,9 @@ const uint8_t EXPECTED_EOF[MARKER_LEN] = {0xCC, 0xBB, 0xAA};
 typedef struct {
   uint8_t sof[MARKER_LEN];
 
+  uint8_t mode;      // 0: Open Loop, 1: Closed Loop
+  float pwm;         // -100.0f s.d. 100.0f (%)
   float target_rpm;
-  float ff_m, ff_c;
   float kp, ki, kd, sample_time;
 
   uint32_t crc;
@@ -367,11 +368,11 @@ void updateLCD() {
   char line1[17];
   char line2[17];
 
-  // Baris 1: R:xxxx P:xxx (RPM dan Nilai PWM)
-  // Contoh: "R: 450.2 P: 180" atau "R:-120.5 P:-120"
-  char str_rpm[8];
-  dtostrf(motor.rpm, 6, 1, str_rpm); // 6 karakter total, 1 digit desimal
-  snprintf(line1, sizeof(line1), "R:%s P:%4d", str_rpm, (int)motor.output);
+  // Baris 1: OL/CL R:xxxx P:xxx
+  char str_rpm[7];
+  dtostrf(motor.rpm, 5, 1, str_rpm);
+  const char *mode_str = (Rx_data.mode == 0) ? "OL" : "CL";
+  snprintf(line1, sizeof(line1), "%s R:%s P:%4d", mode_str, str_rpm, (int)motor.output);
 
   // Baris 2: V:xx.xV I:xxxxmA (Tegangan Bus dan Arus mA)
   // Contoh: "V:12.1V I: 350mA"
@@ -423,6 +424,14 @@ void setup() {
 
   get_enc();
 
+  Rx_data.mode = 0;
+  Rx_data.pwm = 0.0f;
+  Rx_data.target_rpm = 0.0f;
+  Rx_data.kp = 3.0f;
+  Rx_data.ki = 0.1f;
+  Rx_data.kd = 0.0f;
+  Rx_data.sample_time = 0.01f;
+
   PID_Init(&pid, 3.0f, 0.1f, 0.00f, -255.0f, 255.0f, 0.01f);
   PID_Set_Parameter(&pid, PID_MAX_INTEGRAL, 10000.0f);
   
@@ -435,7 +444,7 @@ void setup() {
 void loop() {
   uint32_t now = millis();
 
-  // 1. Loop Kontrol PID (100 Hz / 10 ms)
+  // 1. Loop Kontrol (Open Loop / Closed Loop)
   uint32_t time_delay = (uint32_t)(Rx_data.sample_time * 1000.0f);
   if (time_delay < 1) {
     time_delay = 1;
@@ -444,19 +453,38 @@ void loop() {
   if(now - prev_pid > time_delay) {
     prev_pid = now;
     
-    PID_Set_Setpoint(&pid, Rx_data.target_rpm);
     EncoderSample current_sample = get_enc();
 
-    motor.rpm = 0.0f;
+    float raw_rpm = 0.0f;
     if (current_sample.deltaMicros > 0) {
-      motor.rpm = -((float)current_sample.deltaTicks * 60000000.0f) / 
+      raw_rpm = -((float)current_sample.deltaTicks * 60000000.0f) / 
             ((float)current_sample.deltaMicros * TOTAL_PULSES_PER_REV);
     }
 
-    float feedfowrward_pwm = Rx_data.target_rpm * Rx_data.ff_m + Rx_data.ff_c;
+    // Filter Low-Pass EMA (Exponential Moving Average) untuk meredam ripple kuantisasi encoder (responsif dan real-time)
+    const float alpha_rpm = 0.35f;
+    motor.rpm = (alpha_rpm * raw_rpm) + ((1.0f - alpha_rpm) * motor.rpm);
 
-    PID_Compute(&pid, motor.rpm, feedfowrward_pwm);
-    motor.output = pid.out;
+    // Deadband pembersih saat motor berhenti agar nilai tidak melayang mendekati nol
+    if (abs((int)motor.output) == 0 && raw_rpm == 0.0f && fabs(motor.rpm) < 0.2f) {
+      motor.rpm = 0.0f;
+    }
+
+    if (Rx_data.mode == 0) {
+      // Mode 0: Open Loop
+      motor.output = (Rx_data.pwm / 100.0f) * 255.0f;
+      motor.output = constrain(motor.output, -255.0f, 255.0f);
+
+      // Reset kondisi PID internal untuk transisi halus ke Closed Loop
+      pid.integral = 0.0f;
+      pid.prev_meas = motor.rpm;
+      pid.out = motor.output;
+    } else {
+      // Mode 1: Closed Loop (PID)
+      PID_Set_Setpoint(&pid, Rx_data.target_rpm);
+      PID_Compute(&pid, motor.rpm, 0.0f);
+      motor.output = pid.out;
+    }
   }
 
   // 2. Pembacaan Sensor INA219 (50 Hz / 20 ms)
@@ -466,9 +494,9 @@ void loop() {
     float raw_voltage = ina219.getBusVoltage_V();
     float raw_current = ina219.getCurrent_mA();
 
-    // Koefisien filter smoothing (EMA)
-    const float alpha_v = 0.12f; // Filter halus untuk tegangan bus
-    const float alpha_i = 0.20f; // Filter sedang untuk dinamika arus motor
+    // Koefisien filter smoothing (EMA) - responsif namun tetap membuang ripple noise switching
+    const float alpha_v = 0.10f; // Filter stabil dan cukup cepat untuk tegangan bus
+    const float alpha_i = 0.20f; // Filter responsif untuk arus motor
 
     // Eksekusi Low-Pass Filter
     motor.voltage = (alpha_v * raw_voltage) + ((1.0f - alpha_v) * motor.voltage);
